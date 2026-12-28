@@ -38,17 +38,27 @@ ALLOWED_PATHS = [
 	"/api/method/press.press.doctype.razorpay_webhook_log.razorpay_webhook_log.razorpay_emandate_webhook_handler",
 	"/api/method/press.press.doctype.stripe_webhook_log.stripe_webhook_log.stripe_webhook_handler",
 	"/api/method/press.press.doctype.drip_email.drip_email.unsubscribe",
+	"/api/method/press.press.doctype.user_2fa.user_2fa.unsubscribe_from_recovery_code_reminders",
+	"/api/method/press.press.doctype.agent_job.agent_job.cancel_job_from_dashboard",
 	"/api/method/upload_file",
 	"/api/method/frappe.search.web_search",
 	"/api/method/frappe.email.queue.unsubscribe",
-	"/api/method/press.utils.telemetry.capture_read_event",
 	"/api/method/validate_plan_change",
 	"/api/method/marketplace-apps",
 	"/api/method/press.www.dashboard.get_context_for_dev",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.get_certificate_link_status",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.get_mrr_status",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.get_partner_onboarding",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.resend_certificate_link_request",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.save_partner_onboarding",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.send_certificate_link_request",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.submit_for_approval",
+	"/api/method/press.partner.doctype.partner_onboarding.partner_onboarding.unregister",
 	"/api/method/frappe.website.doctype.web_form.web_form.accept",
 	"/api/method/frappe.core.doctype.user.user.test_password_strength",
 	"/api/method/frappe.core.doctype.user.user.update_password",
 	"/api/method/get_central_migration_data",
+	"/api/method/press.mcp.handler",
 ]
 
 ALLOWED_WILDCARD_PATHS = [
@@ -68,22 +78,44 @@ DENIED_PATHS = [
 
 DENIED_WILDCARD_PATHS = [
 	"/api/",
+	# Frappe's account deletion form. Support staff create Account Deletion Requests instead.
+	"/request-to-delete-data",
+]
+
+WEB_FORM_ACCEPT = "/api/method/frappe.website.doctype.web_form.web_form.accept"
+# Frappe saves a web form that is not published also, so the path alone does not stop it
+DENIED_WEB_FORM_DOCTYPES = ("Personal Data Deletion Request",)
+
+ALLOWED_OPTIONS_ENDPOINTS = [
+	"/api/method/press.mcp.handler",
 ]
 
 
-def hook():  # noqa: C901
+def hook():
+	reject_disabled_user()
+
 	if frappe.form_dict.cmd:
 		path = f"/api/method/{frappe.form_dict.cmd}"
 	else:
 		path = frappe.request.path
 
+	# Allow access to whitelisted options endpoint
+	# Because, in OPTIONS request, user auth info doesn't get passed
+	if frappe.request.method == "OPTIONS" and path in ALLOWED_OPTIONS_ENDPOINTS:
+		return
+
+	validate_path(path)
+
+
+def validate_path(path: str):
+	"""Throw if the session user may not call `path`."""
 	user_type = frappe.get_cached_value("User", frappe.session.user, "user_type")
 
 	# Allow unchecked access to System Users
 	if user_type == "System User":
 		return
 
-	if path in DENIED_PATHS:
+	if path in DENIED_PATHS or (path == WEB_FORM_ACCEPT and is_denied_web_form(frappe.form_dict.web_form)):
 		log(path, user_type)
 		frappe.throw("Access not allowed for this URL", frappe.AuthenticationError)
 
@@ -99,6 +131,24 @@ def hook():  # noqa: C901
 			frappe.throw("Access not allowed for this URL", frappe.AuthenticationError)
 
 	return
+
+
+def is_denied_web_form(web_form) -> bool:
+	"""By the DocType, because the database finds a web form by its name in any case."""
+	if not isinstance(web_form, str):
+		return True
+	return frappe.db.get_value("Web Form", web_form, "doc_type") in DENIED_WEB_FORM_DOCTYPES
+
+
+def reject_disabled_user():
+	"""Reject a disabled or deleted user, whether a session, a token or OAuth authenticated them."""
+	user = frappe.session.user
+	if not user or user in ("Guest", "Administrator"):
+		return
+
+	# Read the database, not the document cache: a concurrent request can refill the cache with a stale row
+	if not frappe.db.get_value("User", user, "enabled"):
+		frappe.throw(frappe._("Your account is disabled"), frappe.AuthenticationError)
 
 
 def log(path, user_type):
